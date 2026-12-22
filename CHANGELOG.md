@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Added `SimpleRAG`, a small high-level API (`from_path`, `from_texts`, `ask`, `search`,
+  `save`/`load`) that wires the existing pipeline steps together so the project can be
+  used on your own documents in a few lines. Defaults match the CLI (dense, no rerank).
+- Directory ingestion now includes `.md` files as well as `.txt`.
+- Fixed `LexicalOverlapReranker` silently dropping candidates with zero term overlap.
+  First-stage (e.g. dense) results that match by meaning but share no words with the
+  query are now kept, ranked after lexical matches, so `top_k` is honored.
+- Added runnable `examples/` (notes Q&A, FAQ bot, bring-your-own-LLM) and a README
+  section on using the project with your own documents, including when hybrid
+  retrieval helps and when it hurts.
 - README: added a quickstart that runs offline with only NumPy, a terminal demo
   (`docs/demo.gif`, regenerated from `docs/demo.tape` with vhs), a Mermaid pipeline
   diagram, a table mapping each RAG stage to its implementation, and the eval results

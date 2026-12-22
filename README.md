@@ -59,7 +59,7 @@ Everything below lives in [rag_from_scratch.py](rag_from_scratch.py). Optional l
 | Generation | `build_grounded_prompt` (cite sources, abstain when unsupported), extractive fallback answer | OpenAI |
 | Evaluation | `recall_at_k`, `mean_reciprocal_rank`, [eval_retrieval.py](eval_retrieval.py) | |
 
-Also included: a [Streamlit app](streamlit_app.py) to try every option interactively with your own uploaded `.txt` files, a `--output json` mode for scripting, and 90 tests with ruff + mypy in CI.
+Also included: a 3-line [Python API](#use-it-on-your-own-documents) for your own documents, a [Streamlit app](streamlit_app.py) to try every option interactively, a `--output json` mode for scripting, and 97 tests with ruff + mypy in CI.
 
 ## Results on the bundled eval set
 
@@ -72,6 +72,78 @@ Also included: a [Streamlit app](streamlit_app.py) to try every option interacti
 | hybrid+lexical  | 0.950    | **1.000** |
 
 Hybrid retrieval and reranking put the right chunk first more often. It's a small smoke test, not a benchmark; details [below](#measuring-retrieval-quality-on-this-projects-own-data).
+
+## Use it on your own documents
+
+Point it at a folder of `.txt` or `.md` files: your notes, docs, meeting minutes, a knowledge base.
+Every answer comes with citations like `notes.md#2` (file name + chunk number), so you can check where it came from.
+
+### From the command line
+
+```bash
+python rag_from_scratch.py --doc ~/my-notes --query "What did we decide about caching?"
+```
+
+### From Python, in 3 lines
+
+```python
+from rag_from_scratch import SimpleRAG
+
+rag = SimpleRAG.from_path("my-notes/", embedder="sentence-transformers")
+result = rag.ask("What did we decide about caching?")
+
+print(result.answer)
+for s in result.sources:
+    print(s.source, round(s.score, 2))
+```
+
+Other things you can do with `SimpleRAG`:
+
+```python
+# Index text you already have in memory: database rows, scraped pages, API responses
+rag = SimpleRAG.from_texts({"refunds": "Refunds are issued within 5 days...", "shipping": "..."})
+
+# Retrieval only: get the top chunks with citations and send them to any LLM you like
+chunks = rag.search("how long do refunds take?", top_k=3)
+
+# Have OpenAI write the final answer from the retrieved context (needs OPENAI_API_KEY)
+result = rag.ask("how long do refunds take?", generate_with_llm=True)
+
+# Save the index so you don't re-embed every run, then load it later
+# (load with the same embedder you built it with)
+rag.save("my_index")
+rag = SimpleRAG.load("my_index", embedder="hashing")
+```
+
+### In the browser
+
+`python -m streamlit run streamlit_app.py`, upload your `.txt` files, and try every setting with sliders.
+
+### Runnable examples
+
+| Example | What it shows |
+|---|---|
+| [examples/ask_your_notes.py](examples/ask_your_notes.py) | Interactive Q&A over a folder of notes: `python examples/ask_your_notes.py ~/my-notes` |
+| [examples/faq_bot.py](examples/faq_bot.py) | A support/FAQ bot built from a Python dict, no files needed |
+| [examples/bring_your_own_llm.py](examples/bring_your_own_llm.py) | Use this repo for retrieval and send the grounded prompt to OpenAI, Ollama or any other LLM |
+
+### Which settings should I use?
+
+| Your situation | Use |
+|---|---|
+| Real use, questions phrased in your own words | `embedder="sentence-transformers"` (`pip install sentence-transformers`). The default `hashing` embedder only matches shared words. It's there so the repo runs offline with zero installs, not for real use. |
+| Documents full of exact terms: error codes, product names, IDs, jargon | Add `retrieval="hybrid"` (and optionally `rerank="lexical"`), so BM25 can catch exact keywords that embeddings blur |
+| Short, conversational content like an FAQ | Plain dense search (the default) |
+| Lots of near-duplicate text | `from_path(..., dedupe=True)` and `ask(..., mmr=True)` |
+
+These recommendations come from measurements, and they cut both ways:
+
+- On the bundled technical docs, hybrid + reranking ranked the right chunk first more often (MRR 0.767 → 1.000, [table above](#results-on-the-bundled-eval-set)).
+- On the FAQ in [examples/faq_bot.py](examples/faq_bot.py), with 6 test questions, sentence-transformers with plain dense search got **6/6**, and adding hybrid search dropped it to **4/6**. Paraphrased questions like "I can't log in" share few words with the answer, so BM25 matched common words like "can" in the wrong entry instead.
+
+So measure on your own data: put a few questions and their correct chunks in a JSON file like
+[data/eval_queries.json](data/eval_queries.json), point `EVAL_QUERIES_PATH` and `DOC_DIR` at the top of
+[eval_retrieval.py](eval_retrieval.py) to your files, and run `python eval_retrieval.py`.
 
 ## Why I built this
 

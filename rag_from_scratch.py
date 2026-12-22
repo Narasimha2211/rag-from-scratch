@@ -235,18 +235,21 @@ def chunk_document(
     return [SourcedChunk(text=piece, source=path.name, index=i) for i, piece in enumerate(pieces)]
 
 
+SUPPORTED_EXTENSIONS = (".txt", ".md")
+
+
 def resolve_doc_paths(doc: str | Path) -> List[Path]:
     """
-    `doc` may point at a single .txt file or a directory containing .txt
-    files. A directory is expanded (non-recursively, sorted for a stable
-    ingestion order) into all its .txt files, each ingested as a separate
-    source so citations still point at the right file.
+    `doc` may point at a single text file or a directory. A directory is
+    expanded (non-recursively, sorted for a stable ingestion order) into all
+    its .txt and .md files, each ingested as a separate source so citations
+    still point at the right file.
     """
     path = Path(doc)
     if path.is_dir():
-        paths = sorted(path.glob("*.txt"))
+        paths = sorted(p for p in path.iterdir() if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS)
         if not paths:
-            raise FileNotFoundError(f"No .txt files found in directory: {path}")
+            raise FileNotFoundError(f"No .txt or .md files found in directory: {path}")
         return paths
     if not path.exists():
         raise FileNotFoundError(f"Document not found: {path}")
@@ -712,10 +715,22 @@ class LexicalOverlapReranker(BaseReranker):
 
         # BM25 chunk_ids here are positions within `candidates`, not the
         # original chunk_ids -- map back before returning.
-        return [
+        reranked = [
             RetrievedChunk(chunk_id=candidates[r.chunk_id].chunk_id, score=r.score, text=r.text)
             for r in rescored
-        ][:top_k]
+        ]
+        # BM25.search drops chunks with zero term overlap. As a retriever that's
+        # right, but here those candidates were already judged relevant by the
+        # first-stage (e.g. dense) retriever -- a paraphrase or synonym match has
+        # no shared terms. Keep them, after the lexical matches, in their
+        # original order (score 0.0), instead of silently shrinking the result.
+        matched = {r.chunk_id for r in rescored}
+        reranked += [
+            RetrievedChunk(chunk_id=c.chunk_id, score=0.0, text=c.text)
+            for pos, c in enumerate(candidates)
+            if pos not in matched
+        ]
+        return reranked[:top_k]
 
 
 class CrossEncoderReranker(BaseReranker):
@@ -1081,13 +1096,170 @@ def retrieve_and_answer(
     return PipelineResult(retrieved=retrieved, prompt=prompt, answer=answer)
 
 
+# -----------------------------
+# 7) SIMPLE HIGH-LEVEL API
+# -----------------------------
+#
+# Everything above is exposed step by step for learning. SimpleRAG wires
+# those same steps together so the pipeline can be reused in a few lines:
+#
+#     rag = SimpleRAG.from_path("my_notes/")
+#     print(rag.ask("What did we decide about caching?").answer)
+
+
+@dataclass
+class Source:
+    """One retrieved chunk, with its citation label (e.g. "notes.md#2")."""
+
+    source: str
+    score: float
+    text: str
+
+
+@dataclass
+class Answer:
+    answer: str
+    sources: List[Source]
+    prompt: str
+
+
+class SimpleRAG:
+    """
+    Build an index once, then ask questions or search it.
+
+    Defaults match the CLI: dense retrieval, no reranking. For documents full
+    of exact identifiers (error codes, product names, IDs) try
+    retrieval="hybrid" and rerank="lexical"; see the README for when each helps.
+    The default "hashing" embedder runs offline with no downloads or API keys
+    but only matches shared words. Pass embedder="sentence-transformers" (or
+    "openai") for real semantic search.
+    """
+
+    def __init__(
+        self,
+        sourced_chunks: List[SourcedChunk],
+        embedder: str | BaseEmbedder = "hashing",
+        vector_store: str = "numpy",
+    ) -> None:
+        if not sourced_chunks:
+            raise ValueError("SimpleRAG needs at least one non-empty document")
+        self.embedder = choose_embedder(embedder) if isinstance(embedder, str) else embedder
+        self.chunks = [c.text for c in sourced_chunks]
+        self.sources = {i: f"{c.source}#{c.index}" for i, c in enumerate(sourced_chunks)}
+        self.store = build_vector_store(vector_store, self.embedder.encode(self.chunks), self.chunks)
+
+    @classmethod
+    def from_path(
+        cls,
+        path: str | Path,
+        embedder: str | BaseEmbedder = "hashing",
+        chunk_size: int = 450,
+        overlap: int = 90,
+        chunk_strategy: str = "recursive",
+        dedupe: bool = False,
+        vector_store: str = "numpy",
+    ) -> "SimpleRAG":
+        """Index a .txt/.md file, or every .txt/.md file in a directory."""
+        chunks = chunk_documents(
+            resolve_doc_paths(path), chunk_size=chunk_size, overlap=overlap, chunk_strategy=chunk_strategy
+        )
+        if dedupe:
+            chunks = deduplicate_chunks(chunks)
+        return cls(chunks, embedder=embedder, vector_store=vector_store)
+
+    @classmethod
+    def from_texts(
+        cls,
+        texts: dict[str, str] | List[str],
+        embedder: str | BaseEmbedder = "hashing",
+        chunk_size: int = 450,
+        overlap: int = 90,
+        chunk_strategy: str = "recursive",
+        vector_store: str = "numpy",
+    ) -> "SimpleRAG":
+        """
+        Index text you already have in memory: a {name: text} dict (names are
+        used in citations), or a plain list of strings (cited as "doc0", "doc1", ...).
+        """
+        named = texts if isinstance(texts, dict) else {f"doc{i}": t for i, t in enumerate(texts)}
+        splitter = chunk_text_recursive if chunk_strategy == "recursive" else chunk_text
+        chunks = [
+            SourcedChunk(text=piece, source=name, index=i)
+            for name, text in named.items()
+            for i, piece in enumerate(splitter(text, chunk_size=chunk_size, overlap=overlap))
+        ]
+        return cls(chunks, embedder=embedder, vector_store=vector_store)
+
+    def _run(self, query: str, top_k: int, retrieval: str, rerank: str, mmr: bool, generate_with_llm: bool) -> PipelineResult:
+        return retrieve_and_answer(
+            query,
+            self.embedder,
+            self.store,
+            self.chunks,
+            top_k=min(top_k, len(self.chunks)),
+            retrieval=retrieval,
+            rerank=rerank,
+            mmr=mmr,
+            generate_with_llm=generate_with_llm,
+            sources=self.sources,
+        )
+
+    def _to_sources(self, retrieved: List[RetrievedChunk]) -> List[Source]:
+        return [Source(source=self.sources[r.chunk_id], score=r.score, text=r.text) for r in retrieved]
+
+    def search(
+        self, query: str, top_k: int = 3, retrieval: str = "dense", rerank: str = "none", mmr: bool = False
+    ) -> List[Source]:
+        """Retrieval only: the top-k chunks with citations, to feed into your own LLM or app."""
+        return self._to_sources(self._run(query, top_k, retrieval, rerank, mmr, generate_with_llm=False).retrieved)
+
+    def ask(
+        self,
+        query: str,
+        top_k: int = 3,
+        retrieval: str = "dense",
+        rerank: str = "none",
+        mmr: bool = False,
+        generate_with_llm: bool = False,
+    ) -> Answer:
+        """
+        Retrieve, build a grounded prompt, and answer. Without an LLM the answer is
+        the best-matching sentence from the retrieved context; with
+        generate_with_llm=True it calls OpenAI (needs OPENAI_API_KEY).
+        """
+        result = self._run(query, top_k, retrieval, rerank, mmr, generate_with_llm)
+        return Answer(answer=result.answer, sources=self._to_sources(result.retrieved), prompt=result.prompt)
+
+    def save(self, path: str | Path) -> None:
+        """Save the index (numpy store only) plus citations, so it can be reloaded without re-embedding."""
+        if not isinstance(self.store, NumpyVectorStore):
+            raise ValueError("SimpleRAG.save only supports vector_store='numpy'")
+        self.store.save(path)
+        Path(path).with_suffix(".sources.json").write_text(json.dumps(self.sources), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: str | Path, embedder: str | BaseEmbedder = "hashing") -> "SimpleRAG":
+        """Reload a saved index. Use the same embedder it was built with."""
+        rag = cls.__new__(cls)
+        rag.embedder = choose_embedder(embedder) if isinstance(embedder, str) else embedder
+        rag.store = NumpyVectorStore.load(path)
+        rag.chunks = rag.store.chunks
+        sources_file = Path(path).with_suffix(".sources.json")
+        rag.sources = (
+            {int(k): v for k, v in json.loads(sources_file.read_text(encoding="utf-8")).items()}
+            if sources_file.exists()
+            else {i: f"chunk#{i}" for i in range(len(rag.chunks))}
+        )
+        return rag
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="My from-scratch RAG learning pipeline.")
     parser.add_argument(
         "--doc",
         type=str,
         default="data/knowledge_base.txt",
-        help="Path to a source .txt file, or a directory of .txt files to ingest together",
+        help="Path to a source .txt/.md file, or a directory of .txt/.md files to ingest together",
     )
     parser.add_argument("--query", type=str, default="Why do we use overlap in chunking?", help="User query")
     parser.add_argument("--chunk-size", type=int, default=450)

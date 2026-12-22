@@ -14,6 +14,7 @@ from rag_from_scratch import (
     LexicalOverlapReranker,
     NumpyVectorStore,
     RetrievedChunk,
+    SimpleRAG,
     SourcedChunk,
     build_grounded_prompt,
     build_vector_store,
@@ -607,14 +608,14 @@ def test_resolve_doc_paths_missing_file_raises(tmp_path):
         resolve_doc_paths(tmp_path / "does_not_exist.txt")
 
 
-def test_resolve_doc_paths_directory_returns_sorted_txt_files(tmp_path):
+def test_resolve_doc_paths_directory_returns_sorted_text_files(tmp_path):
     (tmp_path / "b.txt").write_text("b", encoding="utf-8")
-    (tmp_path / "a.txt").write_text("a", encoding="utf-8")
-    (tmp_path / "not_a_doc.md").write_text("ignore me", encoding="utf-8")
+    (tmp_path / "a.md").write_text("a", encoding="utf-8")
+    (tmp_path / "not_a_doc.pdf").write_bytes(b"%PDF-1.4")
 
     paths = resolve_doc_paths(tmp_path)
 
-    assert [p.name for p in paths] == ["a.txt", "b.txt"]
+    assert [p.name for p in paths] == ["a.md", "b.txt"]
 
 
 def test_resolve_doc_paths_empty_directory_raises(tmp_path):
@@ -870,3 +871,72 @@ def test_cli_output_json_reports_mmr_and_dedupe_settings():
     assert payload["mmr"] == {"lambda": 0.3}
     assert payload["deduped"]["threshold"] == 0.9
     assert payload["deduped"]["after"] <= payload["deduped"]["before"]
+
+
+# -----------------------------
+# SimpleRAG high-level API
+# -----------------------------
+
+
+FAQ = {
+    "refunds.md": "Refunds are issued within 5 business days. To request a refund, email support with your order ID.",
+    "shipping.md": "Standard shipping takes 3 to 7 days. Express shipping arrives in 1 to 2 days for an extra fee.",
+    "accounts.md": "To reset your password, click 'Forgot password' on the login page and follow the emailed link.",
+}
+
+
+def test_simple_rag_from_texts_answers_with_citation():
+    rag = SimpleRAG.from_texts(FAQ)
+    result = rag.ask("How long does a refund take?")
+    assert result.sources[0].source == "refunds.md#0"
+    # the offline answerer extracts a sentence from the retrieved context
+    assert result.answer in result.sources[0].text
+    assert "refunds.md#0" in result.prompt
+
+
+def test_simple_rag_from_texts_accepts_plain_list():
+    rag = SimpleRAG.from_texts(list(FAQ.values()))
+    assert rag.search("reset my password", top_k=1)[0].source == "doc2#0"
+
+
+def test_simple_rag_search_respects_top_k_and_small_corpora():
+    rag = SimpleRAG.from_texts(FAQ)
+    assert len(rag.search("shipping", top_k=2)) == 2
+    # top_k larger than the corpus returns every chunk instead of failing
+    assert len(rag.search("shipping", top_k=50)) == len(rag.chunks)
+
+
+def test_simple_rag_from_path_reads_txt_and_md(tmp_path):
+    (tmp_path / "notes.md").write_text("# Caching\nWe decided to cache API responses for 10 minutes.", encoding="utf-8")
+    (tmp_path / "todo.txt").write_text("Buy milk. Call the plumber on Friday.", encoding="utf-8")
+    (tmp_path / "image.png").write_bytes(b"\x89PNG")
+    assert [p.name for p in resolve_doc_paths(tmp_path)] == ["notes.md", "todo.txt"]
+
+    rag = SimpleRAG.from_path(tmp_path)
+    result = rag.ask("How long do we cache API responses?")
+    assert result.sources[0].source == "notes.md#0"
+    assert "10 minutes" in result.answer
+
+
+def test_simple_rag_save_and_load_keeps_citations(tmp_path):
+    rag = SimpleRAG.from_texts(FAQ)
+    rag.save(tmp_path / "faq_index")
+    loaded = SimpleRAG.load(tmp_path / "faq_index")
+    assert loaded.ask("express shipping").sources[0].source == "shipping.md#0"
+
+
+def test_simple_rag_rejects_empty_input():
+    with pytest.raises(ValueError):
+        SimpleRAG.from_texts({})
+
+
+def test_lexical_reranker_keeps_candidates_with_no_term_overlap():
+    # A dense retriever can surface a paraphrase that shares no words with the query;
+    # reranking should push it below lexical matches, not drop it.
+    candidates = [
+        RetrievedChunk(chunk_id=7, score=0.9, text="automobile maintenance schedule"),
+        RetrievedChunk(chunk_id=3, score=0.8, text="car repair costs"),
+    ]
+    out = LexicalOverlapReranker().rerank("car repair", candidates, top_k=2)
+    assert [c.chunk_id for c in out] == [3, 7]
+    assert out[1].score == 0.0
