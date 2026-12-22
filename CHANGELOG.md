@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- README: added a quickstart that runs offline with only NumPy, a terminal demo
+  (`docs/demo.gif`, regenerated from `docs/demo.tape` with vhs), a Mermaid pipeline
+  diagram, a table mapping each RAG stage to its implementation, and the eval results
+  up front. Added an MIT `LICENSE`.
 - Wired chunk strategy, deduplication, and MMR into the Streamlit app: sidebar controls
   for `chunk_strategy`, `dedupe`/`dedupe_threshold`, and `mmr`/`mmr_lambda` mirroring the
   CLI's equivalent flags. The upload handler now builds `SourcedChunk`s directly and calls

@@ -1,77 +1,81 @@
-# My RAG Learning Project (From Scratch)
+# rag-from-scratch
 
 [![tests](https://github.com/Narasimha2211/rag-from-scratch/actions/workflows/tests.yml/badge.svg)](https://github.com/Narasimha2211/rag-from-scratch/actions/workflows/tests.yml)
+![python](https://img.shields.io/badge/python-3.10%2B-blue)
+![license](https://img.shields.io/badge/license-MIT-green)
+![no frameworks](https://img.shields.io/badge/LangChain%20%2F%20LlamaIndex-not%20used-lightgrey)
 
-I built this project to **learn Retrieval-Augmented Generation (RAG) deeply** by implementing each step myself in Python, without high-level orchestration frameworks.
+**A complete Retrieval-Augmented Generation pipeline written from first principles in plain Python + NumPy.**
+Chunking, embeddings, vector search, BM25, hybrid fusion, reranking, MMR and evaluation are each implemented by hand in one readable file, so you can see exactly how RAG works instead of calling a framework.
+
+![demo](docs/demo.gif)
+
+## Quickstart
+
+Runs fully offline with zero API keys (it falls back to a built-in hashing embedder):
+
+```bash
+git clone https://github.com/Narasimha2211/rag-from-scratch.git
+cd rag-from-scratch
+pip install numpy
+python rag_from_scratch.py --doc data --query "Why do we use overlap in chunking?" --retrieval hybrid --rerank lexical
+```
+
+For real embeddings, FAISS, and the Streamlit UI: `pip install -r requirements.txt`, then `python -m streamlit run streamlit_app.py`.
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[".txt documents"] --> B["Chunking<br/>fixed / recursive"]
+    B --> C["Dedupe<br/>Jaccard"]
+    C --> D["Embed<br/>hashing / sentence-transformers / OpenAI"]
+    D --> E[("Vector store<br/>NumPy cosine / FAISS")]
+    C --> F[("BM25 index")]
+    Q(["Query"]) --> E
+    Q --> F
+    E --> G["Reciprocal Rank Fusion"]
+    F --> G
+    G --> H["Rerank<br/>lexical / cross-encoder"]
+    H --> I["MMR diversity"]
+    I --> J["Grounded prompt<br/>with citations"]
+    J --> K(["Answer"])
+```
+
+## What's implemented
+
+Everything below lives in [rag_from_scratch.py](rag_from_scratch.py). Optional libraries are only used where noted.
+
+| Stage | Implemented from scratch | Optional backend |
+|---|---|---|
+| Chunking | `chunk_text` (overlapping windows), `chunk_text_recursive` (paragraph/sentence packing) | |
+| Deduplication | `deduplicate_chunks` (token Jaccard) | |
+| Embeddings | `HashingEmbedder` (offline, dependency-free) | sentence-transformers, OpenAI |
+| Vector search | `NumpyVectorStore` (L2-normalized cosine as dot product), save/load as JSON + `.npz` | FAISS |
+| Sparse retrieval | `BM25` | |
+| Hybrid fusion | `reciprocal_rank_fusion`, `HybridRetriever` | |
+| Reranking | `LexicalOverlapReranker` | cross-encoder |
+| Diversity | `mmr_select` (Maximal Marginal Relevance) | |
+| Generation | `build_grounded_prompt` (cite sources, abstain when unsupported), extractive fallback answer | OpenAI |
+| Evaluation | `recall_at_k`, `mean_reciprocal_rank`, [eval_retrieval.py](eval_retrieval.py) | |
+
+Also included: a [Streamlit app](streamlit_app.py) to try every option interactively with your own uploaded `.txt` files, a `--output json` mode for scripting, and 90 tests with ruff + mypy in CI.
+
+## Results on the bundled eval set
+
+10 hand-labeled queries over the 2 sample documents (14 chunks), `python eval_retrieval.py`:
+
+| config          | recall@5 | MRR   |
+|-----------------|----------|-------|
+| dense           | 0.950    | 0.767 |
+| hybrid          | 0.950    | 0.900 |
+| hybrid+lexical  | 0.950    | **1.000** |
+
+Hybrid retrieval and reranking put the right chunk first more often. It's a small smoke test, not a benchmark; details [below](#measuring-retrieval-quality-on-this-projects-own-data).
 
 ## Why I built this
 
-I wanted to understand the internals of RAG, not just call a library API. So I implemented:
-
-- document chunking with overlap
-- embedding generation (multiple backends)
-- vector search math (manual NumPy cosine similarity)
-- optional FAISS retrieval
-- context injection for grounded generation
-
-This helped me understand how RAG reduces hallucinations by grounding the answer in retrieved context.
-
----
-
-## What this project includes
-
-### 1) CLI pipeline
-File: [rag_from_scratch.py](rag_from_scratch.py)
-
-- Chunking with overlap (`--chunk-strategy`):
-  - `fixed` (default) — character windows, optionally word-boundary aware
-  - `recursive` — packs whole paragraphs/sentences up to `--chunk-size` instead of
-    cutting at an arbitrary character offset
-- Embedders:
-  - `hashing` (offline fallback)
-  - `sentence-transformers` (local model)
-  - `openai` (API)
-- Vector stores:
-  - `numpy` (manual cosine similarity)
-  - `faiss` (fast ANN-style retrieval)
-- Retrieval modes:
-  - `dense` — vector similarity search only
-  - `hybrid` — dense search + a from-scratch BM25 sparse retriever, fused with
-    Reciprocal Rank Fusion (`--retrieval hybrid`)
-- Rerankers (`--rerank`):
-  - `none` (default)
-  - `lexical` — dependency-free, rescoring the shortlist with BM25
-  - `cross-encoder` — optional, `sentence-transformers` CrossEncoder
-- Diversity (`--mmr`, `--mmr-lambda`): Maximal Marginal Relevance re-selection so the
-  final top-k isn't dominated by several near-duplicate chunks
-- Deduplication (`--dedupe`, `--dedupe-threshold`): drops near-duplicate chunks by
-  token Jaccard overlap before embedding, so overlapping windows or repeated
-  boilerplate don't waste embedding calls or crowd out other chunks at retrieval time
-- Multi-document ingestion — `--doc` accepts either a single `.txt` file or a
-  directory of them (all ingested together, e.g. `--doc data`)
-- Source citations — every retrieved chunk is tagged with where it came from
-  (`file.txt#3`), shown in the CLI output and grounded prompt
-- Output format (`--output {text,json}`): `text` (default) prints the full step-by-step
-  pipeline trace; `json` prints one JSON object (retrieved chunks, prompt, answer, and
-  the run's config) for scripting/automation
-- Prompt building that enforces:
-  - “use only provided context”
-  - abstain when evidence is missing
-
-### 2) Streamlit app
-File: [streamlit_app.py](streamlit_app.py)
-
-Interactive UI to experiment with:
-- chunk strategy (fixed vs. recursive), chunk size, overlap
-- chunk deduplication (on/off, threshold)
-- top-k retrieval
-- embedder choice
-- vector store choice
-- retrieval mode (dense vs. hybrid)
-- reranker (none / lexical / cross-encoder)
-- MMR diversity (on/off, lambda)
-- optional LLM generation
-- multiple uploaded `.txt` documents at once, each cited by name
+I wanted to understand the internals of RAG, not just call a library API: why overlap matters, why cosine similarity needs normalized vectors, why dense search misses exact keywords, and how much reranking actually helps. Building every stage myself, and measuring it, answered those questions. The sections below go deeper into each design choice.
 
 ---
 
@@ -252,7 +256,7 @@ and `--load-index` only support `--vector-store numpy`.
 
 ---
 
-## Run locally
+## Full setup and development
 
 1. Install dependencies:
 
