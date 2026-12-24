@@ -409,6 +409,20 @@ def l2_normalize(vectors: np.ndarray, eps: float = 1e-12) -> np.ndarray:
     return vectors / np.clip(norms, eps, None)
 
 
+def _check_query_dim(query_dim: int, index_dim: int) -> None:
+    """
+    A query embedded with a different embedder than the index was built with
+    otherwise fails deep inside NumPy/FAISS with a shape error that doesn't
+    say what went wrong.
+    """
+    if query_dim != index_dim:
+        raise ValueError(
+            f"Query embedding has {query_dim} dimensions but the index has {index_dim}. "
+            "The index was built with a different embedder: load or query it with the same "
+            "embedder it was built with (e.g. --embedder / embedder=)."
+        )
+
+
 @dataclass
 class RetrievedChunk:
     chunk_id: int
@@ -440,6 +454,7 @@ class NumpyVectorStore:
             return []
 
         query = query_vector.reshape(1, -1)
+        _check_query_dim(query.shape[1], self.matrix.shape[1])
         query = l2_normalize(query)
 
         # Cosine similarity when both sides are normalized
@@ -520,6 +535,7 @@ class FaissVectorStore:
     def search(self, query_vector: np.ndarray, top_k: int = 3) -> List[RetrievedChunk]:
         if self.index is None or self.index.ntotal == 0:
             return []
+        _check_query_dim(query_vector.reshape(1, -1).shape[1], self.index.d)
 
         query = l2_normalize(query_vector.reshape(1, -1)).astype(np.float32)
         scores, ids = self.index.search(query, top_k)
