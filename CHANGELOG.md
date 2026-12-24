@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added a `stemmed` BM25 analyzer (`--bm25-analyzer stemmed`, `bm25_analyzer=` in
+  `retrieve_and_answer`/`SimpleRAG`/`LexicalOverlapReranker`): drops stopwords and folds plurals
+  with a from-scratch Harman S-stemmer. Measured +1/6 on the FAQ set (both embedders) and
+  hybrid-only MRR 0.900 -> 0.950, but hybrid+lexical MRR 1.000 -> 0.950 on the bundled eval,
+  so `plain` stays the default.
 - `eval_retrieval.py` takes `--docs`, `--queries`, `--embedder`, `--chunk-size`, `--overlap`,
   `--chunk-strategy` and `--top-k`, so retrieval settings can be measured on your own
   documents without editing the script. Unknown chunk labels now produce a clear error

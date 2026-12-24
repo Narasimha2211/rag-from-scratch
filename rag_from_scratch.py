@@ -561,6 +561,47 @@ def _tokenize(text: str) -> List[str]:
     return re.findall(r"[a-zA-Z0-9]+", text.lower())
 
 
+# Common English function words. On small corpora their IDF is still high
+# enough that matching "can" or "do" can outrank the chunk that actually
+# answers the question.
+STOPWORDS = frozenset(
+    "a an and are as at be but by can could did do does for from had has have how i if in into is it its "
+    "me my no not of on or our so that the their them then there these they this to was we were what "
+    "when where which who why will with would you your t s".split()
+)
+
+
+def s_stem(word: str) -> str:
+    """
+    Harman's "S-stemmer" (Harman, 1991): a conservative stemmer that only
+    folds plurals, so "refunds" matches "refund" and "queries" matches
+    "query", without the over-stemming of fuller stemmers (Porter turns
+    "university" and "universe" into the same stem).
+    """
+    if len(word) > 3 and word.endswith("ies") and not word.endswith(("eies", "aies")):
+        return word[:-3] + "y"
+    if len(word) > 3 and word.endswith("es") and not word.endswith(("aes", "ees", "oes")):
+        return word[:-1]
+    if len(word) > 2 and word.endswith("s") and not word.endswith(("us", "ss")):
+        return word[:-1]
+    return word
+
+
+BM25_ANALYZERS = ("plain", "stemmed")
+
+
+def analyze(text: str, analyzer: str = "plain") -> List[str]:
+    """
+    Turns text into BM25 terms. "plain" is lowercase alphanumeric tokens.
+    "stemmed" also drops STOPWORDS and applies s_stem().
+    """
+    if analyzer == "plain":
+        return _tokenize(text)
+    if analyzer == "stemmed":
+        return [s_stem(t) for t in _tokenize(text) if t not in STOPWORDS]
+    raise ValueError(f"Unknown BM25 analyzer: {analyzer} (expected one of {BM25_ANALYZERS})")
+
+
 class BM25:
     """
     Okapi BM25 sparse (lexical) retriever, implemented from scratch.
@@ -571,11 +612,12 @@ class BM25:
     just for containing more words.
     """
 
-    def __init__(self, chunks: List[str], k1: float = 1.5, b: float = 0.75) -> None:
+    def __init__(self, chunks: List[str], k1: float = 1.5, b: float = 0.75, analyzer: str = "plain") -> None:
         self.k1 = k1
         self.b = b
+        self.analyzer = analyzer
         self.chunks = chunks
-        self.doc_tokens = [_tokenize(c) for c in chunks]
+        self.doc_tokens = [analyze(c, analyzer) for c in chunks]
         self.doc_lengths = [len(toks) for toks in self.doc_tokens]
         self.avg_doc_length = (sum(self.doc_lengths) / len(self.doc_lengths)) if self.doc_lengths else 0.0
 
@@ -590,7 +632,7 @@ class BM25:
         self.idf = {term: math.log(1 + (n_docs - df + 0.5) / (df + 0.5)) for term, df in doc_freq.items()}
 
     def score(self, query: str) -> np.ndarray:
-        query_terms = _tokenize(query)
+        query_terms = analyze(query, self.analyzer)
         scores = np.zeros(len(self.doc_tokens), dtype=np.float32)
 
         for i, toks in enumerate(self.doc_tokens):
@@ -706,11 +748,14 @@ class LexicalOverlapReranker(BaseReranker):
     similarity alone.
     """
 
+    def __init__(self, analyzer: str = "plain") -> None:
+        self.analyzer = analyzer
+
     def rerank(self, query: str, candidates: List[RetrievedChunk], top_k: int = 3) -> List[RetrievedChunk]:
         if not candidates:
             return []
 
-        bm25 = BM25([c.text for c in candidates])
+        bm25 = BM25([c.text for c in candidates], analyzer=self.analyzer)
         rescored = bm25.search(query, top_k=len(candidates))
 
         # BM25 chunk_ids here are positions within `candidates`, not the
@@ -768,11 +813,11 @@ class CrossEncoderReranker(BaseReranker):
         return rescored[:top_k]
 
 
-def choose_reranker(name: str | None) -> BaseReranker | None:
+def choose_reranker(name: str | None, bm25_analyzer: str = "plain") -> BaseReranker | None:
     if name is None or name == "none":
         return None
     if name == "lexical":
-        return LexicalOverlapReranker()
+        return LexicalOverlapReranker(analyzer=bm25_analyzer)
     if name == "cross-encoder":
         return CrossEncoderReranker()
     raise ValueError(f"Unknown reranker: {name}")
@@ -1054,6 +1099,7 @@ def retrieve_and_answer(
     mmr_lambda: float = 0.5,
     generate_with_llm: bool = False,
     sources: dict[int, str] | None = None,
+    bm25_analyzer: str = "plain",
 ) -> PipelineResult:
     """
     Runs retrieval through generation (pipeline steps 4-5) against an
@@ -1071,14 +1117,14 @@ def retrieve_and_answer(
     any of the retrieval/rerank options above.
     """
     query_vector = embedder.encode([query])[0]
-    reranker = choose_reranker(rerank)
+    reranker = choose_reranker(rerank, bm25_analyzer=bm25_analyzer)
     # When reranking or diversifying, fetch a broader shortlist first so
     # there's something worth rescoring/reselecting instead of just
     # re-sorting the final top-k.
     retrieval_k = max(10, top_k * 3) if (reranker or mmr) else top_k
 
     if retrieval == "hybrid":
-        retriever = HybridRetriever(store, BM25(chunks))
+        retriever = HybridRetriever(store, BM25(chunks, analyzer=bm25_analyzer))
         retrieved = retriever.search(query, query_vector, top_k=retrieval_k, fetch_k=max(10, retrieval_k * 3))
     else:
         retrieved = store.search(query_vector, top_k=retrieval_k)
@@ -1190,7 +1236,16 @@ class SimpleRAG:
         ]
         return cls(chunks, embedder=embedder, vector_store=vector_store)
 
-    def _run(self, query: str, top_k: int, retrieval: str, rerank: str, mmr: bool, generate_with_llm: bool) -> PipelineResult:
+    def _run(
+        self,
+        query: str,
+        top_k: int,
+        retrieval: str,
+        rerank: str,
+        mmr: bool,
+        generate_with_llm: bool,
+        bm25_analyzer: str = "plain",
+    ) -> PipelineResult:
         return retrieve_and_answer(
             query,
             self.embedder,
@@ -1202,16 +1257,24 @@ class SimpleRAG:
             mmr=mmr,
             generate_with_llm=generate_with_llm,
             sources=self.sources,
+            bm25_analyzer=bm25_analyzer,
         )
 
     def _to_sources(self, retrieved: List[RetrievedChunk]) -> List[Source]:
         return [Source(source=self.sources[r.chunk_id], score=r.score, text=r.text) for r in retrieved]
 
     def search(
-        self, query: str, top_k: int = 3, retrieval: str = "dense", rerank: str = "none", mmr: bool = False
+        self,
+        query: str,
+        top_k: int = 3,
+        retrieval: str = "dense",
+        rerank: str = "none",
+        mmr: bool = False,
+        bm25_analyzer: str = "plain",
     ) -> List[Source]:
         """Retrieval only: the top-k chunks with citations, to feed into your own LLM or app."""
-        return self._to_sources(self._run(query, top_k, retrieval, rerank, mmr, generate_with_llm=False).retrieved)
+        result = self._run(query, top_k, retrieval, rerank, mmr, generate_with_llm=False, bm25_analyzer=bm25_analyzer)
+        return self._to_sources(result.retrieved)
 
     def ask(
         self,
@@ -1221,13 +1284,14 @@ class SimpleRAG:
         rerank: str = "none",
         mmr: bool = False,
         generate_with_llm: bool = False,
+        bm25_analyzer: str = "plain",
     ) -> Answer:
         """
         Retrieve, build a grounded prompt, and answer. Without an LLM the answer is
         the best-matching sentence from the retrieved context; with
         generate_with_llm=True it calls OpenAI (needs OPENAI_API_KEY).
         """
-        result = self._run(query, top_k, retrieval, rerank, mmr, generate_with_llm)
+        result = self._run(query, top_k, retrieval, rerank, mmr, generate_with_llm, bm25_analyzer=bm25_analyzer)
         return Answer(answer=result.answer, sources=self._to_sources(result.retrieved), prompt=result.prompt)
 
     def save(self, path: str | Path) -> None:
@@ -1306,6 +1370,12 @@ def main() -> None:
         choices=["none", "lexical", "cross-encoder"],
         default="none",
         help="Rescore a broader candidate shortlist before taking the final top-k",
+    )
+    parser.add_argument(
+        "--bm25-analyzer",
+        choices=list(BM25_ANALYZERS),
+        default="plain",
+        help="How BM25 (hybrid retrieval, lexical rerank) tokenizes text: 'stemmed' drops stopwords and folds plurals",
     )
     parser.add_argument(
         "--mmr",
@@ -1389,6 +1459,7 @@ def main() -> None:
         top_k=args.top_k,
         retrieval=args.retrieval,
         rerank=args.rerank,
+        bm25_analyzer=args.bm25_analyzer,
         mmr=args.mmr,
         mmr_lambda=args.mmr_lambda,
         generate_with_llm=args.generate_with_llm,

@@ -59,7 +59,7 @@ Everything below lives in [rag_from_scratch.py](rag_from_scratch.py). Optional l
 | Generation | `build_grounded_prompt` (cite sources, abstain when unsupported), extractive fallback answer | OpenAI |
 | Evaluation | `recall_at_k`, `mean_reciprocal_rank`, [eval_retrieval.py](eval_retrieval.py) | |
 
-Also included: a 3-line [Python API](#use-it-on-your-own-documents) for your own documents, a [Streamlit app](streamlit_app.py) to try every option interactively, a `--output json` mode for scripting, and 97 tests with ruff + mypy in CI.
+Also included: a 3-line [Python API](#use-it-on-your-own-documents) for your own documents, a [Streamlit app](streamlit_app.py) to try every option interactively, a `--output json` mode for scripting, and 112 tests with ruff + mypy in CI.
 
 ## Results on the bundled eval set
 
@@ -135,6 +135,7 @@ rag = SimpleRAG.load("my_index", embedder="hashing")
 | Documents full of exact terms: error codes, product names, IDs, jargon | Add `retrieval="hybrid"` (and optionally `rerank="lexical"`), so BM25 can catch exact keywords that embeddings blur |
 | Short, conversational content like an FAQ | Plain dense search (the default) |
 | Lots of near-duplicate text | `from_path(..., dedupe=True)` and `ask(..., mmr=True)` |
+| Hybrid search on conversational questions ("how do I...", "I can't...") | Add `bm25_analyzer="stemmed"` (CLI: `--bm25-analyzer stemmed`), so BM25 ignores filler words and matches plurals (see below) |
 
 These recommendations come from measurements, and they cut both ways:
 
@@ -296,6 +297,34 @@ lower values drop more aggressively. `deduplicate_chunks()` reuses BM25's
 `_tokenize`, implemented from scratch, same as the rest of this project.
 Also available in the Streamlit app as a "Deduplicate near-identical chunks"
 checkbox + threshold slider.
+
+---
+
+## BM25 analyzers: plain vs. stemmed
+
+By default BM25 matches lowercase words exactly (`--bm25-analyzer plain`). That has two weaknesses:
+"refund" doesn't match "Refunds", and on small corpora filler words like "can" or "do" still carry
+enough weight to decide a match. `--bm25-analyzer stemmed` drops common stopwords and folds plurals
+with Harman's S-stemmer (1991), a deliberately conservative stemmer: "refunds" → "refund",
+"queries" → "query". Both are implemented from scratch (`analyze`, `s_stem`, `STOPWORDS`).
+
+```bash
+python rag_from_scratch.py --doc data --retrieval hybrid --rerank lexical --bm25-analyzer stemmed --query "..."
+python eval_retrieval.py --bm25-analyzer stemmed
+```
+
+Measured, hybrid + lexical rerank:
+
+| Test set | plain | stemmed |
+|---|---|---|
+| FAQ (6 paraphrased/keyword questions), sentence-transformers | 4/6 | **5/6** |
+| FAQ, offline hashing embedder | 2/6 | **3/6** |
+| Bundled eval, hashing embedder, MRR | **1.000** | 0.950 |
+| Bundled eval, hybrid only (no rerank), MRR | 0.900 | **0.950** |
+
+It isn't the default because it isn't a strict win. On the bundled eval, one query ("Why do we use
+overlap in chunking?") drops from rank 1 to rank 2. Its rank-1 result partly came from matching
+"why", "do", "we" and "in". Try both on your own data with `eval_retrieval.py`.
 
 ---
 
