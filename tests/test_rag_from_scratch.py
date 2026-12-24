@@ -940,3 +940,39 @@ def test_lexical_reranker_keeps_candidates_with_no_term_overlap():
     out = LexicalOverlapReranker().rerank("car repair", candidates, top_k=2)
     assert [c.chunk_id for c in out] == [3, 7]
     assert out[1].score == 0.0
+
+
+# -----------------------------
+# eval_retrieval.py CLI
+# -----------------------------
+
+
+def _run_eval(*args, cwd=None):
+    script = Path(__file__).resolve().parent.parent / "eval_retrieval.py"
+    return subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True, cwd=cwd)
+
+
+def test_eval_retrieval_runs_on_custom_docs_and_queries(tmp_path):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "cache.md").write_text("We cache API responses in Redis for ten minutes.", encoding="utf-8")
+    (docs / "deploy.txt").write_text("Deploys happen every Friday after the standup.", encoding="utf-8")
+    queries = tmp_path / "q.json"
+    queries.write_text(
+        json.dumps([{"query": "how long are API responses cached", "relevant": ["cache.md#0"]},
+                    {"query": "when do deploys happen", "relevant": ["deploy.txt#0"]}]),
+        encoding="utf-8",
+    )
+    out = _run_eval("--docs", str(docs), "--queries", str(queries), "--top-k", "1")
+    assert out.returncode == 0, out.stderr
+    assert "Evaluating 2 queries at top-1" in out.stdout
+    assert "dense" in out.stdout and "hybrid+lexical" in out.stdout
+
+
+def test_eval_retrieval_reports_unknown_labels(tmp_path):
+    (tmp_path / "a.txt").write_text("hello world", encoding="utf-8")
+    queries = tmp_path / "q.json"
+    queries.write_text(json.dumps([{"query": "hello", "relevant": ["missing.txt#0"]}]), encoding="utf-8")
+    out = _run_eval("--docs", str(tmp_path / "a.txt"), "--queries", str(queries))
+    assert out.returncode != 0
+    assert "missing.txt#0" in out.stderr and "a.txt#0" in out.stderr
