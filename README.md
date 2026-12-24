@@ -142,8 +142,14 @@ These recommendations come from measurements, and they cut both ways:
 - On the FAQ in [examples/faq_bot.py](examples/faq_bot.py), with 6 test questions, sentence-transformers with plain dense search got **6/6**, and adding hybrid search dropped it to **4/6**. Paraphrased questions like "I can't log in" share few words with the answer, so BM25 matched common words like "can" in the wrong entry instead.
 
 So measure on your own data: put a few questions and their correct chunks in a JSON file like
-[data/eval_queries.json](data/eval_queries.json), point `EVAL_QUERIES_PATH` and `DOC_DIR` at the top of
-[eval_retrieval.py](eval_retrieval.py) to your files, and run `python eval_retrieval.py`.
+[data/eval_queries.json](data/eval_queries.json), then run:
+
+```bash
+python eval_retrieval.py --docs my-notes --queries my_queries.json --embedder sentence-transformers
+```
+
+Chunk labels are the citations the CLI prints (`notes.md#2`). If a label doesn't exist with your
+chunking settings, the script lists the valid ones.
 
 ## Why I built this
 

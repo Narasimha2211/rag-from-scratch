@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `eval_retrieval.py` takes `--docs`, `--queries`, `--embedder`, `--chunk-size`, `--overlap`,
+  `--chunk-strategy` and `--top-k`, so retrieval settings can be measured on your own
+  documents without editing the script. Unknown chunk labels now produce a clear error
+  listing the valid labels instead of a `KeyError`.
 - Added `SimpleRAG`, a small high-level API (`from_path`, `from_texts`, `ask`, `search`,
   `save`/`load`) that wires the existing pipeline steps together so the project can be
   used on your own documents in a few lines. Defaults match the CLI (dense, no rerank).
