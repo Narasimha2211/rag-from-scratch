@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Querying an index with a different embedder than it was built with (e.g. `--load-index`
+  with another `--embedder`) now raises a clear `ValueError` naming both dimensions, instead
+  of a NumPy `matmul` / FAISS shape error. Applies to both vector stores.
 - Added a `stemmed` BM25 analyzer (`--bm25-analyzer stemmed`, `bm25_analyzer=` in
   `retrieve_and_answer`/`SimpleRAG`/`LexicalOverlapReranker`): drops stopwords and folds plurals
   with a from-scratch Harman S-stemmer. Measured +1/6 on the FAQ set (both embedders) and

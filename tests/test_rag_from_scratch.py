@@ -1027,3 +1027,17 @@ def test_cli_accepts_bm25_analyzer_flag():
     )
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout)["retrieved"]
+
+
+def test_loading_index_with_different_embedder_gives_clear_error(tmp_path):
+    rag = SimpleRAG.from_texts({"a": "hello world"})
+    rag.save(tmp_path / "idx")
+    loaded = SimpleRAG.load(tmp_path / "idx")
+
+    class TinyEmbedder:
+        def encode(self, texts):
+            return np.ones((len(texts), 8), dtype=np.float32)
+
+    loaded.embedder = TinyEmbedder()
+    with pytest.raises(ValueError, match="different embedder"):
+        loaded.search("hello")
