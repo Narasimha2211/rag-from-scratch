@@ -65,6 +65,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--overlap", type=int, default=OVERLAP)
     parser.add_argument("--chunk-strategy", choices=["fixed", "recursive"], default="fixed")
     parser.add_argument("--top-k", type=int, default=TOP_K)
+    parser.add_argument("--bm25-analyzer", choices=["plain", "stemmed"], default="plain")
     return parser.parse_args(argv)
 
 
@@ -91,7 +92,7 @@ def main(argv: list[str] | None = None) -> None:
     top_k = args.top_k
 
     print(f"Indexed {len(chunks)} chunks from {len(doc_paths)} document(s) in '{args.docs}'")
-    print(f"Evaluating {len(eval_queries)} queries at top-{top_k} (embedder={args.embedder})\n")
+    print(f"Evaluating {len(eval_queries)} queries at top-{top_k} (embedder={args.embedder}, bm25={args.bm25_analyzer})\n")
 
     header = f"{'config':<20} {'recall@' + str(top_k):>10} {'MRR':>8}"
     print(header)
@@ -105,7 +106,8 @@ def main(argv: list[str] | None = None) -> None:
         for item in eval_queries:
             relevant_ids = {label_to_id[label] for label in item["relevant"]}
             result = retrieve_and_answer(
-                item["query"], embedder, store, chunks, top_k=top_k, retrieval=retrieval, rerank=rerank
+                item["query"], embedder, store, chunks, top_k=top_k, retrieval=retrieval, rerank=rerank,
+                bm25_analyzer=args.bm25_analyzer,
             )
             rankings.append(result.retrieved)
             relevant_ids_per_query.append(relevant_ids)

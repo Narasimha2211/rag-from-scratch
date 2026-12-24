@@ -976,3 +976,54 @@ def test_eval_retrieval_reports_unknown_labels(tmp_path):
     out = _run_eval("--docs", str(tmp_path / "a.txt"), "--queries", str(queries))
     assert out.returncode != 0
     assert "missing.txt#0" in out.stderr and "a.txt#0" in out.stderr
+
+
+# -----------------------------
+# BM25 analyzers (plain vs stemmed)
+# -----------------------------
+
+from rag_from_scratch import analyze, s_stem  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "word,stem",
+    [("refunds", "refund"), ("queries", "query"), ("boxes", "boxe"), ("status", "status"),
+     ("class", "class"), ("is", "is"), ("trees", "tree"), ("chunk", "chunk")],
+)
+def test_s_stem_folds_plurals_conservatively(word, stem):
+    assert s_stem(word) == stem
+
+
+def test_analyze_plain_is_unchanged_tokenization():
+    assert analyze("How do I get Refunds?") == ["how", "do", "i", "get", "refunds"]
+
+
+def test_analyze_stemmed_drops_stopwords_and_folds_plurals():
+    assert analyze("How do I get Refunds?", "stemmed") == ["get", "refund"]
+
+
+def test_analyze_rejects_unknown_analyzer():
+    with pytest.raises(ValueError):
+        analyze("text", "porter")
+
+
+def test_bm25_stemmed_matches_plural_and_ignores_stopword_overlap():
+    chunks = [
+        "Orders can be cancelled until they ship, after that return it for a refund.",
+        "Refunds are issued within 5 business days.",
+    ]
+    # plain: only the exact token "refund" matches, so the wrong chunk wins
+    assert BM25(chunks).search("how long does a refund take", top_k=1)[0].chunk_id == 0
+    stemmed = BM25(chunks, analyzer="stemmed").search("how long does a refund take", top_k=2)
+    assert {r.chunk_id for r in stemmed} == {0, 1}  # "refunds" now matches "refund" too
+
+
+def test_cli_accepts_bm25_analyzer_flag():
+    script = Path(__file__).resolve().parent.parent / "rag_from_scratch.py"
+    out = subprocess.run(
+        [sys.executable, str(script), "--retrieval", "hybrid", "--rerank", "lexical",
+         "--bm25-analyzer", "stemmed", "--output", "json"],
+        capture_output=True, text=True, cwd=script.parent,
+    )
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout)["retrieved"]
