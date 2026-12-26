@@ -59,7 +59,7 @@ Everything below lives in [rag_from_scratch.py](rag_from_scratch.py). Optional l
 | Generation | `build_grounded_prompt` (cite sources, abstain when unsupported), extractive fallback answer | OpenAI |
 | Evaluation | `recall_at_k`, `mean_reciprocal_rank`, [eval_retrieval.py](eval_retrieval.py) | |
 
-Also included: a 3-line [Python API](#use-it-on-your-own-documents) for your own documents, a [Streamlit app](streamlit_app.py) to try every option interactively, a `--output json` mode for scripting, and 113 tests with ruff + mypy in CI.
+Also included: a 3-line [Python API](#use-it-on-your-own-documents) for your own documents, a [Streamlit app](streamlit_app.py) to try every option interactively, a `--output json` mode for scripting, and 124 tests with ruff + mypy in CI.
 
 ## Results on the bundled eval set
 
@@ -110,9 +110,9 @@ chunks = rag.search("how long do refunds take?", top_k=3)
 result = rag.ask("how long do refunds take?", generate_with_llm=True)
 
 # Save the index so you don't re-embed every run, then load it later
-# (load with the same embedder you built it with)
+# (the index remembers which embedder built it and the citations)
 rag.save("my_index")
-rag = SimpleRAG.load("my_index", embedder="hashing")
+rag = SimpleRAG.load("my_index")
 ```
 
 ### In the browser
@@ -356,10 +356,16 @@ python rag_from_scratch.py --embedder sentence-transformers --save-index my_inde
 python rag_from_scratch.py --load-index my_index --query "..."
 ```
 
-This writes `my_index.npz` (the embedding matrix) and
-`my_index.chunks.json` (the chunk texts) — plain JSON, not pickle, so
-loading your own index file can't execute arbitrary code. `--save-index`
-and `--load-index` only support `--vector-store numpy`.
+This writes `my_index.npz` (the embedding matrix), `my_index.chunks.json`
+(the chunk texts) and `my_index.meta.json` (the embedder it was built with
+and each chunk's citation). All plain JSON or NumPy arrays, not pickle, so
+loading your own index file can't execute arbitrary code.
+
+You don't repeat `--embedder` when loading: the index uses the one it was
+built with, and citations like `knowledge_base.txt#1` come back too. Passing
+a different `--embedder` is an error, because comparing vectors from two
+different models gives meaningless scores. `--save-index` and `--load-index`
+only support `--vector-store numpy`.
 
 ---
 

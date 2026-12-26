@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Saved indexes now include `PATH.meta.json` with the embedder that built them and each
+  chunk's citation. `--load-index` and `SimpleRAG.load()` use that embedder automatically
+  (the README's own `--embedder sentence-transformers --save-index` then `--load-index`
+  example failed with a dimension error before) and loaded indexes keep their citations
+  instead of losing them. Asking for a different embedder raises a clear error. Indexes
+  saved without the metadata file still load, with the previous defaults.
 - Querying an index with a different embedder than it was built with (e.g. `--load-index`
   with another `--embedder`) now raises a clear `ValueError` naming both dimensions, instead
   of a NumPy `matmul` / FAISS shape error. Applies to both vector stores.

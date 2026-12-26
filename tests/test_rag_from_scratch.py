@@ -9,6 +9,7 @@ import pytest
 
 from rag_from_scratch import (
     BM25,
+    BaseEmbedder,
     HashingEmbedder,
     HybridRetriever,
     LexicalOverlapReranker,
@@ -25,11 +26,13 @@ from rag_from_scratch import (
     chunk_text_recursive,
     deduplicate_chunks,
     l2_normalize,
+    load_index,
     mean_reciprocal_rank,
     mmr_select,
     recall_at_k,
     reciprocal_rank_fusion,
     resolve_doc_paths,
+    resolve_index_embedder,
     retrieve_and_answer,
     simple_grounded_answer,
 )
@@ -1041,3 +1044,82 @@ def test_loading_index_with_different_embedder_gives_clear_error(tmp_path):
     loaded.embedder = TinyEmbedder()
     with pytest.raises(ValueError, match="different embedder"):
         loaded.search("hello")
+
+
+# -----------------------------
+# saved index metadata (embedder + citations)
+# -----------------------------
+
+class TinyEmbedder(BaseEmbedder):
+    def encode(self, texts):
+        return np.ones((len(texts), 8), dtype=np.float32)
+
+
+def test_save_index_records_embedder_and_sources(tmp_path):
+    rag = SimpleRAG.from_texts(FAQ)
+    rag.save(tmp_path / "idx")
+    meta = json.loads((tmp_path / "idx.meta.json").read_text())
+    assert meta["embedder"] == "hashing"
+    assert meta["dim"] == 512
+    assert meta["num_chunks"] == len(rag.chunks)
+    _, saved_embedder, sources = load_index(tmp_path / "idx")
+    assert saved_embedder == "hashing"
+    assert sources == rag.sources
+
+
+def test_simple_rag_load_rejects_a_different_named_embedder(tmp_path):
+    SimpleRAG.from_texts(FAQ).save(tmp_path / "idx")
+    with pytest.raises(ValueError, match="built with the 'hashing' embedder"):
+        SimpleRAG.load(tmp_path / "idx", embedder="sentence-transformers")
+
+
+def test_simple_rag_custom_embedder_must_be_passed_to_load(tmp_path):
+    SimpleRAG.from_texts(FAQ, embedder=TinyEmbedder()).save(tmp_path / "idx")
+    with pytest.raises(ValueError, match="custom embedder"):
+        SimpleRAG.load(tmp_path / "idx")
+    assert SimpleRAG.load(tmp_path / "idx", embedder=TinyEmbedder()).search("refund", top_k=1)
+
+
+def test_index_saved_without_metadata_still_loads(tmp_path):
+    # indexes written before PATH.meta.json existed: hashing default, positional labels
+    store = build_vector_store("numpy", HashingEmbedder().encode(["alpha beta", "gamma"]), ["alpha beta", "gamma"])
+    store.save(tmp_path / "old")
+    assert load_index(tmp_path / "old")[1:] == (None, None)
+    loaded = SimpleRAG.load(tmp_path / "old")
+    assert loaded.search("alpha", top_k=1)[0].source == "chunk#0"
+
+
+@pytest.mark.parametrize(
+    "requested, saved, expected",
+    [(None, "openai", "openai"), ("openai", "openai", "openai"), (None, None, "hashing"),
+     ("openai", None, "openai"), ("openai", "custom", "openai")],
+)
+def test_resolve_index_embedder(requested, saved, expected):
+    assert resolve_index_embedder(requested, saved) == expected
+
+
+def _run_cli_proc(*args, cwd):
+    script = Path(__file__).resolve().parent.parent / "rag_from_scratch.py"
+    return subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True, cwd=cwd)
+
+
+def test_cli_load_index_restores_citations_and_embedder(tmp_path):
+    doc = tmp_path / "notes.md"
+    doc.write_text("Refunds are issued within 5 business days.\n\nExpress shipping takes 2 days.")
+    built = _run_cli_proc("--doc", str(doc), "--save-index", str(tmp_path / "idx"), "--output", "json", cwd=tmp_path)
+    assert built.returncode == 0, built.stderr
+
+    out = _run_cli_proc("--load-index", str(tmp_path / "idx"), "--query", "refunds", "--output", "json", cwd=tmp_path)
+    assert out.returncode == 0, out.stderr
+    payload = json.loads(out.stdout)
+    assert payload["embedder"] == "hashing"
+    assert payload["retrieved"][0]["source"] == "notes.md#0"
+
+
+def test_cli_load_index_with_different_embedder_fails_clearly(tmp_path):
+    doc = tmp_path / "notes.txt"
+    doc.write_text("Refunds are issued within 5 business days.")
+    assert _run_cli_proc("--doc", str(doc), "--save-index", str(tmp_path / "idx"), cwd=tmp_path).returncode == 0
+    out = _run_cli_proc("--load-index", str(tmp_path / "idx"), "--embedder", "openai", cwd=tmp_path)
+    assert out.returncode != 0
+    assert "built with the 'hashing' embedder" in out.stderr

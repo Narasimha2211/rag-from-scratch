@@ -328,12 +328,17 @@ def deduplicate_chunks(chunks: List[SourcedChunk], threshold: float = 0.9) -> Li
 # -----------------------------
 
 class BaseEmbedder:
+    # Recorded in a saved index so it can be reloaded with the right embedder.
+    name = "custom"
+
     def encode(self, texts: List[str]) -> np.ndarray:
         raise NotImplementedError
 
 
 class SentenceTransformerEmbedder(BaseEmbedder):
     """Local embeddings using sentence-transformers (if installed)."""
+
+    name = "sentence-transformers"
 
     def __init__(self, model_name: str = "all-MiniLM-L6-v2") -> None:
         try:
@@ -353,6 +358,8 @@ class SentenceTransformerEmbedder(BaseEmbedder):
 
 class OpenAIEmbedder(BaseEmbedder):
     """API embeddings using OpenAI (if API key/package available)."""
+
+    name = "openai"
 
     def __init__(self, model: str = "text-embedding-3-small") -> None:
         api_key = os.getenv("OPENAI_API_KEY")
@@ -380,6 +387,8 @@ class HashingEmbedder(BaseEmbedder):
     This is NOT as semantically strong as transformer/API embeddings,
     but keeps the full RAG math visible and runnable anywhere.
     """
+
+    name = "hashing"
 
     def __init__(self, dim: int = 512) -> None:
         self.dim = dim
@@ -1096,6 +1105,58 @@ def build_vector_store(
     return store
 
 
+# A saved index is three files: PATH.npz (vectors), PATH.chunks.json (texts) and
+# PATH.meta.json (which embedder built it + per-chunk citations). Without the
+# metadata, reloading meant remembering the embedder yourself and lost citations.
+INDEX_META_SUFFIX = ".meta.json"
+
+
+def save_index(
+    store: NumpyVectorStore, path: str | Path, embedder_name: str, sources: dict[int, str] | None = None
+) -> None:
+    store.save(path)
+    assert store.matrix is not None  # store.save() raises on an empty store
+    meta = {
+        "embedder": embedder_name,
+        "dim": int(store.matrix.shape[1]),
+        "num_chunks": len(store.chunks),
+        "sources": {str(k): v for k, v in sources.items()} if sources else None,
+    }
+    Path(path).with_suffix(INDEX_META_SUFFIX).write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+
+def load_index(path: str | Path) -> tuple[NumpyVectorStore, str | None, dict[int, str] | None]:
+    """
+    Load a saved index. Returns (store, embedder name it was built with, sources).
+    Indexes saved before metadata existed load fine; embedder and sources are None.
+    """
+    store = NumpyVectorStore.load(path)
+    meta_path = Path(path).with_suffix(INDEX_META_SUFFIX)
+    if not meta_path.exists():
+        return store, None, None
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    raw_sources = meta.get("sources")
+    sources = {int(k): v for k, v in raw_sources.items()} if raw_sources else None
+    return store, meta.get("embedder"), sources
+
+
+def resolve_index_embedder(requested: str | None, saved: str | None) -> str:
+    """
+    Pick the embedder for a loaded index: the one it was saved with, unless the
+    caller asked for a different one, which can only give wrong results.
+    """
+    if saved is None or saved == "custom":
+        if requested is None and saved == "custom":
+            raise ValueError("This index was built with a custom embedder: pass that embedder explicitly to load it.")
+        return requested or "hashing"
+    if requested is not None and requested != saved:
+        raise ValueError(
+            f"This index was built with the '{saved}' embedder, but '{requested}' was requested. "
+            f"Drop the embedder option to use '{saved}', or rebuild the index with '{requested}'."
+        )
+    return saved
+
+
 @dataclass
 class PipelineResult:
     retrieved: List[RetrievedChunk]
@@ -1311,25 +1372,29 @@ class SimpleRAG:
         return Answer(answer=result.answer, sources=self._to_sources(result.retrieved), prompt=result.prompt)
 
     def save(self, path: str | Path) -> None:
-        """Save the index (numpy store only) plus citations, so it can be reloaded without re-embedding."""
+        """
+        Save the index (numpy store only) with its citations and the embedder it was
+        built with, so load() can restore both without re-embedding.
+        """
         if not isinstance(self.store, NumpyVectorStore):
             raise ValueError("SimpleRAG.save only supports vector_store='numpy'")
-        self.store.save(path)
-        Path(path).with_suffix(".sources.json").write_text(json.dumps(self.sources), encoding="utf-8")
+        save_index(self.store, path, getattr(self.embedder, "name", "custom"), self.sources)
 
     @classmethod
-    def load(cls, path: str | Path, embedder: str | BaseEmbedder = "hashing") -> "SimpleRAG":
-        """Reload a saved index. Use the same embedder it was built with."""
+    def load(cls, path: str | Path, embedder: str | BaseEmbedder | None = None) -> "SimpleRAG":
+        """
+        Reload a saved index. By default it uses the embedder the index was saved with;
+        pass embedder= only for a custom embedder object (or an index saved without metadata).
+        """
+        store, saved_embedder, sources = load_index(path)
         rag = cls.__new__(cls)
-        rag.embedder = choose_embedder(embedder) if isinstance(embedder, str) else embedder
-        rag.store = NumpyVectorStore.load(path)
-        rag.chunks = rag.store.chunks
-        sources_file = Path(path).with_suffix(".sources.json")
-        rag.sources = (
-            {int(k): v for k, v in json.loads(sources_file.read_text(encoding="utf-8")).items()}
-            if sources_file.exists()
-            else {i: f"chunk#{i}" for i in range(len(rag.chunks))}
-        )
+        if embedder is not None and not isinstance(embedder, str):
+            rag.embedder = embedder
+        else:
+            rag.embedder = choose_embedder(resolve_index_embedder(embedder, saved_embedder))
+        rag.store = store
+        rag.chunks = store.chunks
+        rag.sources = sources or {i: f"chunk#{i}" for i in range(len(rag.chunks))}
         return rag
 
 
@@ -1348,8 +1413,8 @@ def main() -> None:
     parser.add_argument(
         "--embedder",
         choices=["hashing", "sentence-transformers", "openai"],
-        default="hashing",
-        help="Embedding backend",
+        default=None,
+        help="Embedding backend (default: hashing; with --load-index, the one the index was saved with)",
     )
     parser.add_argument("--vector-store", choices=["numpy", "faiss"], default="numpy")
     parser.add_argument("--generate-with-llm", action="store_true", help="Call OpenAI for final generation")
@@ -1408,7 +1473,7 @@ def main() -> None:
         "--save-index",
         type=str,
         default=None,
-        help="Save the built NumpyVectorStore to this path (as PATH.npz + PATH.chunks.json)",
+        help="Save the built NumpyVectorStore to this path (PATH.npz, PATH.chunks.json, PATH.meta.json)",
     )
     parser.add_argument(
         "--load-index",
@@ -1424,7 +1489,6 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    embedder = choose_embedder(args.embedder)
     store: FaissVectorStore | NumpyVectorStore
     sources: dict[int, str] | None = None
     chunk_count_before_dedupe: int | None = None
@@ -1432,12 +1496,14 @@ def main() -> None:
     if args.load_index:
         if args.vector_store == "faiss":
             raise ValueError("--load-index only supports --vector-store numpy")
-        store = NumpyVectorStore.load(args.load_index)
+        store, saved_embedder, sources = load_index(args.load_index)
+        args.embedder = resolve_index_embedder(args.embedder, saved_embedder)
+        embedder = choose_embedder(args.embedder)
         chunks = store.chunks
         source_label = f"loaded index: {args.load_index}"
-        # A saved index doesn't persist per-chunk source metadata, so citations
-        # aren't available for a loaded index -- sources stays None.
     else:
+        args.embedder = args.embedder or "hashing"
+        embedder = choose_embedder(args.embedder)
         doc_paths = resolve_doc_paths(args.doc)
         source_label = args.doc if len(doc_paths) > 1 else str(doc_paths[0])
 
@@ -1464,7 +1530,7 @@ def main() -> None:
         if args.save_index:
             if not isinstance(store, NumpyVectorStore):
                 raise ValueError("--save-index only supports --vector-store numpy")
-            store.save(args.save_index)
+            save_index(store, args.save_index, args.embedder, sources)
 
     # 4) Retrieval + 5) Augmentation + generation
     result = retrieve_and_answer(
