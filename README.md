@@ -59,7 +59,7 @@ Everything below lives in [rag_from_scratch.py](rag_from_scratch.py). Optional l
 | Generation | `build_grounded_prompt` (cite sources, abstain when unsupported), extractive fallback answer | OpenAI |
 | Evaluation | `recall_at_k`, `mean_reciprocal_rank`, [eval_retrieval.py](eval_retrieval.py) | |
 
-Also included: a 3-line [Python API](#use-it-on-your-own-documents) for your own documents, a [Streamlit app](streamlit_app.py) to try every option interactively, a `--output json` mode for scripting, and 124 tests with ruff + mypy in CI.
+Also included: a 3-line [Python API](#use-it-on-your-own-documents) for your own documents, a [Streamlit app](streamlit_app.py) to try every option interactively, a `--output json` mode for scripting, and 127 tests with ruff + mypy in CI.
 
 ## Results on the bundled eval set
 
@@ -226,6 +226,11 @@ against two short documents, not a rigorous benchmark — treat the numbers as
 a sanity check that the pipeline's own retrieval choices behave the way the
 research they're based on predicts, not as a substitute for evaluating on
 your own documents and queries.
+
+These numbers can't go stale: a test re-runs the eval and fails if any
+table in this README no longer matches. To track your own scores over time
+or in CI, use `python eval_retrieval.py --output json`, which prints every
+config's recall and MRR as one JSON object.
 
 ---
 
