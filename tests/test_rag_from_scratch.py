@@ -1123,3 +1123,63 @@ def test_cli_load_index_with_different_embedder_fails_clearly(tmp_path):
     out = _run_cli_proc("--load-index", str(tmp_path / "idx"), "--embedder", "openai", cwd=tmp_path)
     assert out.returncode != 0
     assert "built with the 'hashing' embedder" in out.stderr
+
+
+# -----------------------------
+# eval results published in the README stay true
+# -----------------------------
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _bundled_eval(**kwargs):
+    import eval_retrieval
+
+    return eval_retrieval.evaluate(
+        docs=REPO_ROOT / "data", queries=REPO_ROOT / "data" / "eval_queries.json", **kwargs
+    )["results"]
+
+
+def _readme_results_tables():
+    """Every `| config | recall@5 | MRR |` table in the README, as {config: (recall, mrr)}."""
+    tables, current = [], None
+    for line in (REPO_ROOT / "README.md").read_text(encoding="utf-8").splitlines():
+        cells = [c.strip().strip("*") for c in line.strip().strip("|").split("|")]
+        if cells[:3] == ["config", "recall@5", "MRR"]:
+            current = {}
+            tables.append(current)
+        elif current is not None and len(cells) == 3 and cells[0] and not cells[0].startswith("-"):
+            current[cells[0]] = (float(cells[1]), float(cells[2]))
+        elif current is not None and not line.startswith("|"):
+            current = None
+    return tables
+
+
+def test_readme_results_tables_match_a_fresh_eval_run():
+    tables = _readme_results_tables()
+    assert len(tables) == 2
+    measured = _bundled_eval()
+    for table in tables:
+        assert table.keys() == measured.keys()
+        for config, (recall, mrr) in table.items():
+            assert measured[config]["recall"] == pytest.approx(recall, abs=5e-4), config
+            assert measured[config]["mrr"] == pytest.approx(mrr, abs=5e-4), config
+
+
+def test_readme_stemmed_analyzer_numbers_match_a_fresh_eval_run():
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert "| Bundled eval, hashing embedder, MRR | **1.000** | 0.950 |" in readme
+    assert "| Bundled eval, hybrid only (no rerank), MRR | 0.900 | **0.950** |" in readme
+    plain, stemmed = _bundled_eval(), _bundled_eval(bm25_analyzer="stemmed")
+    assert (plain["hybrid+lexical"]["mrr"], stemmed["hybrid+lexical"]["mrr"]) == pytest.approx((1.0, 0.95))
+    assert (plain["hybrid"]["mrr"], stemmed["hybrid"]["mrr"]) == pytest.approx((0.9, 0.95))
+
+
+def test_eval_retrieval_json_output():
+    out = subprocess.run(
+        [sys.executable, "eval_retrieval.py", "--output", "json"],
+        capture_output=True, text=True, cwd=REPO_ROOT, check=True,
+    )
+    report = json.loads(out.stdout)
+    assert (report["chunks"], report["documents"], report["queries"], report["top_k"]) == (14, 2, 10, 5)
+    assert set(report["results"]) == {"dense", "hybrid", "hybrid+lexical"}

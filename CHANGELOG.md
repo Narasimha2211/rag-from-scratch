@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `eval_retrieval.py --output json` prints every config's recall and MRR as one JSON object,
+  for tracking scores over time or gating CI. The scoring loop is now an importable
+  `evaluate()` function.
+- A test re-runs the bundled eval and checks it against every results table in the README
+  (and the stemmed-analyzer MRR rows), so the published numbers fail CI if they go stale.
 - Saved indexes now include `PATH.meta.json` with the embedder that built them and each
   chunk's citation. `--load-index` and `SimpleRAG.load()` use that embedder automatically
   (the README's own `--embedder sentence-transformers --save-index` then `--load-index`
