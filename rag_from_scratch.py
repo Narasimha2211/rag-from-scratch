@@ -961,7 +961,7 @@ def mmr_select(
 
             def mmr_score(i: int) -> float:
                 redundancy = float(np.max(vectors[i] @ selected_vectors.T))
-                return lambda_mult * relevance[i] - (1 - lambda_mult) * redundancy
+                return lambda_mult * float(relevance[i]) - (1 - lambda_mult) * redundancy
 
             best = max(remaining, key=mmr_score)
         selected.append(best)
