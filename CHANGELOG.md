@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Streamlit app caught up with the CLI: it accepts `.md` uploads as well as `.txt` (from
+  `SUPPORTED_EXTENSIONS`, so the two can't drift), has a BM25 Analyzer option (enabled only
+  when hybrid retrieval or the lexical reranker uses BM25), and finds the sample document
+  relative to the script, so `streamlit run path/to/streamlit_app.py` works from any directory.
+- First tests for the Streamlit app (`tests/test_streamlit_app.py`, headless via Streamlit's
+  `AppTest`): default document, `.md` upload with citation, analyzer enable/disable, and a
+  hybrid + lexical + stemmed run. CI now installs streamlit so they run instead of skipping.
 - `eval_retrieval.py --output json` prints every config's recall and MRR as one JSON object,
   for tracking scores over time or gating CI. The scoring loop is now an importable
   `evaluate()` function.

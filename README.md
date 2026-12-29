@@ -59,7 +59,7 @@ Everything below lives in [rag_from_scratch.py](rag_from_scratch.py). Optional l
 | Generation | `build_grounded_prompt` (cite sources, abstain when unsupported), extractive fallback answer | OpenAI |
 | Evaluation | `recall_at_k`, `mean_reciprocal_rank`, [eval_retrieval.py](eval_retrieval.py) | |
 
-Also included: a 3-line [Python API](#use-it-on-your-own-documents) for your own documents, a [Streamlit app](streamlit_app.py) to try every option interactively, a `--output json` mode for scripting, and 127 tests with ruff + mypy in CI.
+Also included: a 3-line [Python API](#use-it-on-your-own-documents) for your own documents, a [Streamlit app](streamlit_app.py) to try every option interactively, a `--output json` mode for scripting, and 131 tests with ruff + mypy in CI.
 
 ## Results on the bundled eval set
 
@@ -117,7 +117,7 @@ rag = SimpleRAG.load("my_index")
 
 ### In the browser
 
-`python -m streamlit run streamlit_app.py`, upload your `.txt` files, and try every setting with sliders.
+`python -m streamlit run streamlit_app.py`, upload your `.txt` or `.md` files, and try every setting with sliders, including the BM25 analyzer.
 
 ### Runnable examples
 
@@ -330,6 +330,9 @@ Measured, hybrid + lexical rerank:
 It isn't the default because it isn't a strict win. On the bundled eval, one query ("Why do we use
 overlap in chunking?") drops from rank 1 to rank 2. Its rank-1 result partly came from matching
 "why", "do", "we" and "in". Try both on your own data with `eval_retrieval.py`.
+
+Also available in the Streamlit app as a "BM25 Analyzer" selector. It is enabled when hybrid
+retrieval or the lexical reranker is on, the only two places BM25 runs.
 
 ---
 
