@@ -3,6 +3,8 @@ from pathlib import Path
 import streamlit as st
 
 from rag_from_scratch import (
+    BM25_ANALYZERS,
+    SUPPORTED_EXTENSIONS,
     SourcedChunk,
     build_vector_store,
     choose_embedder,
@@ -11,6 +13,10 @@ from rag_from_scratch import (
     deduplicate_chunks,
     retrieve_and_answer,
 )
+
+APP_DIR = Path(__file__).resolve().parent
+# Same file types as the CLI's directory ingestion, so the two entry points can't drift apart.
+UPLOAD_TYPES = [ext.lstrip(".") for ext in SUPPORTED_EXTENSIONS]
 
 st.set_page_config(page_title="My RAG Learning Lab", page_icon="📚", layout="wide")
 st.title("📚 My RAG Learning Lab")
@@ -55,6 +61,14 @@ with st.sidebar:
         index=0,
         help="Rescores a broader candidate shortlist before taking the final top-k",
     )
+    bm25_analyzer = st.selectbox(
+        "BM25 Analyzer",
+        list(BM25_ANALYZERS),
+        index=0,
+        disabled=retrieval_mode != "hybrid" and rerank_name != "lexical",
+        help="'stemmed' drops stopwords and folds plurals (refunds → refund). Only used by hybrid "
+        "retrieval and the lexical reranker; the README has the measured trade-off.",
+    )
     use_mmr = st.checkbox(
         "Diversify with MMR", value=False, help="Trades relevance off against redundancy in the final top-k"
     )
@@ -64,8 +78,10 @@ with st.sidebar:
     use_llm = st.checkbox("Generate with OpenAI LLM", value=False)
 
 st.subheader("1) Document(s)")
-uploads = st.file_uploader("Upload .txt document(s)", type=["txt"], accept_multiple_files=True)
-default_doc_path = Path("data/knowledge_base.txt")
+upload_label = " or ".join(f".{t}" for t in UPLOAD_TYPES)
+uploads = st.file_uploader(f"Upload {upload_label} document(s)", type=UPLOAD_TYPES, accept_multiple_files=True)
+# Relative to this file, not the working directory, so `streamlit run path/to/streamlit_app.py` works too.
+default_doc_path = APP_DIR / "data" / "knowledge_base.txt"
 
 if uploads:
     docs = [(u.name, u.read().decode("utf-8", errors="ignore")) for u in uploads]
@@ -81,7 +97,7 @@ query = st.text_input("2) Ask a question", value="Why do we use overlap in chunk
 
 if st.button("Run RAG", type="primary"):
     if not docs:
-        st.error("No document text available. Upload .txt file(s) or create data/knowledge_base.txt.")
+        st.error(f"No document text available. Upload {upload_label} file(s) or create data/knowledge_base.txt.")
         st.stop()
 
     try:
@@ -127,6 +143,7 @@ if st.button("Run RAG", type="primary"):
             mmr_lambda=mmr_lambda,
             generate_with_llm=use_llm,
             sources=sources,
+            bm25_analyzer=bm25_analyzer,
         )
         retrieved, prompt, answer = result.retrieved, result.prompt, result.answer
 
