@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- CI: tests now run on Python 3.10, 3.12 and 3.14 (was 3.10 and 3.12), and the workflow also
+  runs weekly, so an upstream release that breaks the unpinned dependencies is caught without
+  waiting for a commit. Updated `actions/checkout` and `actions/setup-python` to v7, off the
+  deprecated Node.js 20 runtime.
 - FAISS indexes can be saved and loaded (`--vector-store faiss --save-index`, `SimpleRAG.save`
   with `vector_store="faiss"`), like numpy ones. Before, all three entry points refused. The
   index is written with `faiss.write_index` (not pickle) next to the usual `.chunks.json` and
