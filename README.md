@@ -59,7 +59,7 @@ Everything below lives in [rag_from_scratch.py](rag_from_scratch.py). Optional l
 | Generation | `build_grounded_prompt` (cite sources, abstain when unsupported), extractive fallback answer | OpenAI |
 | Evaluation | `recall_at_k`, `mean_reciprocal_rank`, [eval_retrieval.py](eval_retrieval.py) | |
 
-Also included: a 3-line [Python API](#use-it-on-your-own-documents) for your own documents, a [Streamlit app](streamlit_app.py) to try every option interactively, a `--output json` mode for scripting, and 131 tests with ruff + mypy in CI.
+Also included: a 3-line [Python API](#use-it-on-your-own-documents) for your own documents, a [Streamlit app](streamlit_app.py) to try every option interactively, a `--output json` mode for scripting, and 136 tests with ruff + mypy in CI.
 
 ## Results on the bundled eval set
 
@@ -372,8 +372,11 @@ loading your own index file can't execute arbitrary code.
 You don't repeat `--embedder` when loading: the index uses the one it was
 built with, and citations like `knowledge_base.txt#1` come back too. Passing
 a different `--embedder` is an error, because comparing vectors from two
-different models gives meaningless scores. `--save-index` and `--load-index`
-only support `--vector-store numpy`.
+different models gives meaningless scores.
+
+FAISS indexes save and load the same way. `--vector-store faiss --save-index my_index` writes
+`my_index.faiss` (FAISS's own binary format, via `faiss.write_index`) in place of the `.npz`.
+`--load-index` picks the right store from the metadata, so you don't repeat `--vector-store` either.
 
 ---
 

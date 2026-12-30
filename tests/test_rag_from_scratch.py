@@ -1183,3 +1183,73 @@ def test_eval_retrieval_json_output():
     report = json.loads(out.stdout)
     assert (report["chunks"], report["documents"], report["queries"], report["top_k"]) == (14, 2, 10, 5)
     assert set(report["results"]) == {"dense", "hybrid", "hybrid+lexical"}
+
+
+# -----------------------------
+# FAISS index save/load (skipped without faiss-cpu)
+# -----------------------------
+
+def _needs_faiss():
+    return pytest.importorskip("faiss")
+
+
+def test_faiss_index_round_trip_keeps_results_and_citations(tmp_path):
+    _needs_faiss()
+    rag = SimpleRAG.from_texts(FAQ, vector_store="faiss")
+    before = [(s.source, round(s.score, 5)) for s in rag.search("express shipping", top_k=3)]
+    rag.save(tmp_path / "idx")
+    assert (tmp_path / "idx.faiss").exists() and not (tmp_path / "idx.npz").exists()
+    assert json.loads((tmp_path / "idx.meta.json").read_text())["vector_store"] == "faiss"
+
+    loaded = SimpleRAG.load(tmp_path / "idx")
+    assert type(loaded.store).__name__ == "FaissVectorStore"
+    assert [(s.source, round(s.score, 5)) for s in loaded.search("express shipping", top_k=3)] == before
+
+
+def test_load_index_rejects_a_different_vector_store(tmp_path):
+    _needs_faiss()
+    SimpleRAG.from_texts(FAQ, vector_store="faiss").save(tmp_path / "idx")
+    with pytest.raises(ValueError, match="saved with the 'faiss' vector store"):
+        load_index(tmp_path / "idx", vector_store="numpy")
+    SimpleRAG.from_texts(FAQ).save(tmp_path / "np_idx")
+    with pytest.raises(ValueError, match="saved with the 'numpy' vector store"):
+        load_index(tmp_path / "np_idx", vector_store="faiss")
+
+
+def test_faiss_index_without_metadata_is_detected_by_file(tmp_path):
+    _needs_faiss()
+    texts = ["alpha beta", "gamma delta"]
+    store = build_vector_store("faiss", HashingEmbedder().encode(texts), texts)
+    store.save(tmp_path / "old")
+    loaded, embedder, sources = load_index(tmp_path / "old")
+    assert type(loaded).__name__ == "FaissVectorStore"
+    assert (embedder, sources) == (None, None)
+    assert loaded.search(HashingEmbedder().encode(["alpha"])[0], top_k=1)[0].text == "alpha beta"
+
+
+def test_faiss_load_detects_vectors_and_chunks_out_of_sync(tmp_path):
+    _needs_faiss()
+    texts = ["alpha beta", "gamma delta"]
+    build_vector_store("faiss", HashingEmbedder().encode(texts), texts).save(tmp_path / "idx")
+    (tmp_path / "idx.chunks.json").write_text(json.dumps(["only one"]))
+    with pytest.raises(ValueError, match="2 vectors but"):
+        load_index(tmp_path / "idx")
+
+
+def test_cli_saves_and_loads_a_faiss_index(tmp_path):
+    _needs_faiss()
+    doc = tmp_path / "notes.md"
+    doc.write_text("Refunds are issued within 5 business days.\n\nExpress shipping takes 2 days.")
+    built = _run_cli_proc(
+        "--doc", str(doc), "--vector-store", "faiss", "--save-index", str(tmp_path / "idx"), cwd=tmp_path
+    )
+    assert built.returncode == 0, built.stderr
+
+    out = _run_cli_proc("--load-index", str(tmp_path / "idx"), "--query", "refunds", "--output", "json", cwd=tmp_path)
+    assert out.returncode == 0, out.stderr
+    payload = json.loads(out.stdout)
+    assert payload["vector_store"] == "faiss"
+    assert payload["retrieved"][0]["source"] == "notes.md#0"
+
+    wrong = _run_cli_proc("--load-index", str(tmp_path / "idx"), "--vector-store", "numpy", cwd=tmp_path)
+    assert wrong.returncode != 0 and "saved with the 'faiss' vector store" in wrong.stderr
