@@ -517,6 +517,12 @@ class NumpyVectorStore:
             raise ValueError("Store is empty -- call add() first")
         return self.matrix[chunk_ids]
 
+    @property
+    def dim(self) -> int:
+        if self.matrix is None:
+            raise ValueError("Store is empty -- call add() first")
+        return int(self.matrix.shape[1])
+
 
 # Optional FAISS variant for scale/performance
 class FaissVectorStore:
@@ -561,6 +567,38 @@ class FaissVectorStore:
         if self.index is None:
             raise ValueError("Store is empty -- call add() first")
         return np.array([self.index.reconstruct(i) for i in chunk_ids], dtype=np.float32)
+
+    @property
+    def dim(self) -> int:
+        if self.index is None:
+            raise ValueError("Store is empty -- call add() first")
+        return int(self.index.d)
+
+    def save(self, path: str | Path) -> None:
+        """
+        Persist as `{path}.faiss` (FAISS's own binary index format, written by
+        faiss.write_index -- not pickle) plus `{path}.chunks.json`, mirroring
+        NumpyVectorStore.save.
+        """
+        if self.index is None:
+            raise ValueError("Nothing to save -- call add() first")
+        base = Path(path)
+        self.faiss.write_index(self.index, str(base.with_suffix(".faiss")))
+        base.with_suffix(".chunks.json").write_text(json.dumps(self.chunks), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: str | Path) -> "FaissVectorStore":
+        base = Path(path)
+        index_path = base.with_suffix(".faiss")
+        chunks_path = base.with_suffix(".chunks.json")
+        if not index_path.exists() or not chunks_path.exists():
+            raise FileNotFoundError(f"No saved FAISS index found at '{path}' (expected {index_path} and {chunks_path})")
+        store = cls()
+        store.index = store.faiss.read_index(str(index_path))
+        store.chunks = json.loads(chunks_path.read_text(encoding="utf-8"))
+        if store.index.ntotal != len(store.chunks):
+            raise ValueError(f"{index_path} holds {store.index.ntotal} vectors but {chunks_path} has {len(store.chunks)} chunks")
+        return store
 
 
 # -----------------------------
@@ -1105,36 +1143,53 @@ def build_vector_store(
     return store
 
 
-# A saved index is three files: PATH.npz (vectors), PATH.chunks.json (texts) and
-# PATH.meta.json (which embedder built it + per-chunk citations). Without the
-# metadata, reloading meant remembering the embedder yourself and lost citations.
+# A saved index is three files: the vectors (PATH.npz for numpy, PATH.faiss for
+# FAISS), PATH.chunks.json (texts) and PATH.meta.json (which vector store and
+# embedder built it + per-chunk citations). Without the metadata, reloading meant
+# remembering the embedder yourself and lost citations.
 INDEX_META_SUFFIX = ".meta.json"
 
 
+def vector_store_name(store: "NumpyVectorStore | FaissVectorStore") -> str:
+    return "faiss" if isinstance(store, FaissVectorStore) else "numpy"
+
+
 def save_index(
-    store: NumpyVectorStore, path: str | Path, embedder_name: str, sources: dict[int, str] | None = None
+    store: "NumpyVectorStore | FaissVectorStore",
+    path: str | Path,
+    embedder_name: str,
+    sources: dict[int, str] | None = None,
 ) -> None:
-    store.save(path)
-    assert store.matrix is not None  # store.save() raises on an empty store
+    store.save(path)  # raises on an empty store
     meta = {
+        "vector_store": vector_store_name(store),
         "embedder": embedder_name,
-        "dim": int(store.matrix.shape[1]),
+        "dim": store.dim,
         "num_chunks": len(store.chunks),
         "sources": {str(k): v for k, v in sources.items()} if sources else None,
     }
     Path(path).with_suffix(INDEX_META_SUFFIX).write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
 
-def load_index(path: str | Path) -> tuple[NumpyVectorStore, str | None, dict[int, str] | None]:
+def load_index(
+    path: str | Path, vector_store: str | None = None
+) -> tuple["NumpyVectorStore | FaissVectorStore", str | None, dict[int, str] | None]:
     """
     Load a saved index. Returns (store, embedder name it was built with, sources).
+    The vector store is the one it was saved with (from the metadata, else from
+    which vector file exists); passing a different `vector_store` is an error.
     Indexes saved before metadata existed load fine; embedder and sources are None.
     """
-    store = NumpyVectorStore.load(path)
     meta_path = Path(path).with_suffix(INDEX_META_SUFFIX)
-    if not meta_path.exists():
-        return store, None, None
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    saved = meta.get("vector_store") or ("faiss" if Path(path).with_suffix(".faiss").exists() else "numpy")
+    if vector_store is not None and vector_store != saved:
+        raise ValueError(
+            f"This index was saved with the '{saved}' vector store, but '{vector_store}' was requested. "
+            f"Drop the vector store option to load it as '{saved}', or rebuild the index."
+        )
+    store: NumpyVectorStore | FaissVectorStore
+    store = FaissVectorStore.load(path) if saved == "faiss" else NumpyVectorStore.load(path)
     raw_sources = meta.get("sources")
     sources = {int(k): v for k, v in raw_sources.items()} if raw_sources else None
     return store, meta.get("embedder"), sources
@@ -1373,11 +1428,9 @@ class SimpleRAG:
 
     def save(self, path: str | Path) -> None:
         """
-        Save the index (numpy store only) with its citations and the embedder it was
+        Save the index (numpy or faiss) with its citations and the embedder it was
         built with, so load() can restore both without re-embedding.
         """
-        if not isinstance(self.store, NumpyVectorStore):
-            raise ValueError("SimpleRAG.save only supports vector_store='numpy'")
         save_index(self.store, path, getattr(self.embedder, "name", "custom"), self.sources)
 
     @classmethod
@@ -1416,7 +1469,12 @@ def main() -> None:
         default=None,
         help="Embedding backend (default: hashing; with --load-index, the one the index was saved with)",
     )
-    parser.add_argument("--vector-store", choices=["numpy", "faiss"], default="numpy")
+    parser.add_argument(
+        "--vector-store",
+        choices=["numpy", "faiss"],
+        default=None,
+        help="Vector index (default: numpy; with --load-index, the one the index was saved with)",
+    )
     parser.add_argument("--generate-with-llm", action="store_true", help="Call OpenAI for final generation")
     parser.add_argument(
         "--respect-word-boundaries",
@@ -1473,13 +1531,13 @@ def main() -> None:
         "--save-index",
         type=str,
         default=None,
-        help="Save the built NumpyVectorStore to this path (PATH.npz, PATH.chunks.json, PATH.meta.json)",
+        help="Save the built index to this path (PATH.npz or PATH.faiss, PATH.chunks.json, PATH.meta.json)",
     )
     parser.add_argument(
         "--load-index",
         type=str,
         default=None,
-        help="Load a previously saved NumpyVectorStore instead of re-chunking/re-embedding --doc",
+        help="Load a saved index (numpy or faiss, with its embedder and citations) instead of re-embedding --doc",
     )
     parser.add_argument(
         "--output",
@@ -1494,15 +1552,15 @@ def main() -> None:
     chunk_count_before_dedupe: int | None = None
 
     if args.load_index:
-        if args.vector_store == "faiss":
-            raise ValueError("--load-index only supports --vector-store numpy")
-        store, saved_embedder, sources = load_index(args.load_index)
+        store, saved_embedder, sources = load_index(args.load_index, vector_store=args.vector_store)
+        args.vector_store = vector_store_name(store)
         args.embedder = resolve_index_embedder(args.embedder, saved_embedder)
         embedder = choose_embedder(args.embedder)
         chunks = store.chunks
         source_label = f"loaded index: {args.load_index}"
     else:
         args.embedder = args.embedder or "hashing"
+        args.vector_store = args.vector_store or "numpy"
         embedder = choose_embedder(args.embedder)
         doc_paths = resolve_doc_paths(args.doc)
         source_label = args.doc if len(doc_paths) > 1 else str(doc_paths[0])
@@ -1528,8 +1586,6 @@ def main() -> None:
         store = build_vector_store(args.vector_store, chunk_vectors, chunks)
 
         if args.save_index:
-            if not isinstance(store, NumpyVectorStore):
-                raise ValueError("--save-index only supports --vector-store numpy")
             save_index(store, args.save_index, args.embedder, sources)
 
     # 4) Retrieval + 5) Augmentation + generation

@@ -41,6 +41,6 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
-        run: pip install numpy pytest pytest-cov streamlit
+        run: pip install numpy pytest pytest-cov streamlit faiss-cpu
       - name: Run tests with coverage
         run: pytest -v -rs --cov=rag_from_scratch --cov-report=term-missing

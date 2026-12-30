@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- FAISS indexes can be saved and loaded (`--vector-store faiss --save-index`, `SimpleRAG.save`
+  with `vector_store="faiss"`), like numpy ones. Before, all three entry points refused. The
+  index is written with `faiss.write_index` (not pickle) next to the usual `.chunks.json` and
+  `.meta.json`. The metadata now records the vector store, so `--load-index` and
+  `SimpleRAG.load()` pick it automatically, and asking for a different one is a clear error.
+  FAISS indexes saved without metadata are detected by their `.faiss` file. Loading checks
+  that the vector count matches the chunk count.
 - Streamlit app caught up with the CLI: it accepts `.md` uploads as well as `.txt` (from
   `SUPPORTED_EXTENSIONS`, so the two can't drift), has a BM25 Analyzer option (enabled only
   when hybrid retrieval or the lexical reranker uses BM25), and finds the sample document
